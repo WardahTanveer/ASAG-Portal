@@ -1,3 +1,5 @@
 streamlit>=1.37
 requests
 pandas
+psycopg2-binary
+bcrypt
