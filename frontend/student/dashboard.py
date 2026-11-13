@@ -148,9 +148,9 @@ def render():
 
                     st.markdown(f"**{html.escape(course['name'])}**")
 
-                    if course["teacher"]:
+                    if course.get("teacher"):
                         st.caption(
-                            f"By {html.escape(course['teacher'])}"
+                            f"By {html.escape(course.get('teacher') or 'Instructor not assigned')}"
                         )
                     else:
                         st.caption("Course instructor")

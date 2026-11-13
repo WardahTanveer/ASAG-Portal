@@ -622,15 +622,16 @@ table.bd th {
 
 /* COURSE CARDS */
 [class*="st-key-course-card-"],
-[class*="st-key-course-card-dashboard-"] {
+[class*="st-key-course-card-dashboard-"],
+[class*="st-key-student-course-card-"] {
     background: #ffffff !important;
     border: 1px solid #eceaf5 !important;
     border-radius: 14px !important;
 }
 
-/* Ensure the inner content area is also white */
 [class*="st-key-course-card-"] [data-testid="stVerticalBlock"],
-[class*="st-key-course-card-dashboard-"] [data-testid="stVerticalBlock"] {
+[class*="st-key-course-card-dashboard-"] [data-testid="stVerticalBlock"],
+[class*="st-key-student-course-card-"] [data-testid="stVerticalBlock"] {
     background: #ffffff !important;
 }
 
