@@ -52,6 +52,7 @@ htmlcov/
 # Dataset files and generated embeddings
 data/processed/
 embeddings/*.pt
+database/questions/populate_question_bank.sql
 
 # Temporary files
 *.tmp

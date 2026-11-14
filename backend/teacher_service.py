@@ -701,6 +701,163 @@ def get_teacher_assessments(teacher_id):
         conn.close()
 
 
+def get_available_retrieval_indexes():
+    """Return all active indexes available in the shared pool."""
+
+    conn = get_connection()
+
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT
+                    index_id::TEXT AS id,
+                    index_name AS name,
+                    dataset_name,
+                    index_version AS version
+                FROM retrieval_indexes
+                WHERE is_active = TRUE
+                ORDER BY dataset_name, index_name, created_at;
+            """)
+
+            return [dict(row) for row in cur.fetchall()]
+
+    finally:
+        conn.close()
+
+
+def get_assessment_retrieval_indexes(teacher_id, assessment_id):
+    """
+    Return the indexes assigned to an assessment.
+
+    Inactive indexes are included here so that historical published
+    assessments can still display their original selection.
+    """
+
+    conn = get_connection()
+
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+
+            # Verify that the assessment belongs to this teacher.
+            cur.execute("""
+                SELECT 1
+                FROM assessments a
+                JOIN courses c
+                    ON c.course_id = a.course_id
+                WHERE a.assessment_id = %s
+                  AND c.teacher_id = %s;
+            """, (assessment_id, teacher_id))
+
+            if not cur.fetchone():
+                return []
+
+            cur.execute("""
+                SELECT
+                    ri.index_id::TEXT AS id,
+                    ri.index_name AS name,
+                    ri.dataset_name,
+                    ri.index_version AS version,
+                    ri.is_active
+                FROM assessment_retrieval_indexes ari
+                JOIN retrieval_indexes ri
+                    ON ri.index_id = ari.index_id
+                WHERE ari.assessment_id = %s
+                ORDER BY ri.dataset_name, ri.index_name;
+            """, (assessment_id,))
+
+            return [dict(row) for row in cur.fetchall()]
+
+    finally:
+        conn.close()
+
+
+def update_assessment_retrieval_indexes(
+    teacher_id,
+    assessment_id,
+    selected_index_ids,
+):
+    """
+    Replace the retrieval-index selection for a draft assessment.
+
+    Published assessments cannot be modified.
+    An empty selection is allowed while drafting, but publishing
+    requires at least one selected index.
+    """
+
+    selected_index_ids = list(dict.fromkeys(selected_index_ids or []))
+
+    conn = get_connection()
+
+    try:
+        with conn:
+            with conn.cursor() as cur:
+
+                # Lock the assessment while checking and updating it.
+                cur.execute("""
+                    SELECT a.is_published
+                    FROM assessments a
+                    JOIN courses c
+                        ON c.course_id = a.course_id
+                    WHERE a.assessment_id = %s
+                      AND c.teacher_id = %s
+                      AND c.is_active = TRUE
+                      AND c.archived_at IS NULL
+                    FOR UPDATE OF a;
+                """, (assessment_id, teacher_id))
+
+                assessment = cur.fetchone()
+
+                if not assessment:
+                    return False, "Assessment not found or unavailable."
+
+                if assessment[0]:
+                    return (
+                        False,
+                        "Published assessments cannot be modified.",
+                    )
+
+                # Ensure every selected index exists and is active.
+                if selected_index_ids:
+                    cur.execute("""
+                        SELECT COUNT(*)
+                        FROM retrieval_indexes
+                        WHERE index_id = ANY(%s::UUID[])
+                          AND is_active = TRUE;
+                    """, (selected_index_ids,))
+
+                    valid_count = cur.fetchone()[0]
+
+                    if valid_count != len(selected_index_ids):
+                        return (
+                            False,
+                            "One or more selected indexes are unavailable. "
+                            "Refresh the page and try again.",
+                        )
+
+                # Replace the existing selection.
+                cur.execute("""
+                    DELETE FROM assessment_retrieval_indexes
+                    WHERE assessment_id = %s;
+                """, (assessment_id,))
+
+                for index_id in selected_index_ids:
+                    cur.execute("""
+                        INSERT INTO assessment_retrieval_indexes (
+                            assessment_id,
+                            index_id
+                        )
+                        VALUES (%s, %s);
+                    """, (assessment_id, index_id))
+
+        return True, "Retrieval-index selection saved successfully."
+
+    except Exception as e:
+        return False, f"Could not save retrieval-index selection: {e}"
+
+    finally:
+        conn.close()
+
+
 def create_assessment(
     teacher_id,
     course_id,
@@ -734,23 +891,20 @@ def create_assessment(
     try:
         with conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
+
+                cur.execute("""
                     SELECT course_id
                     FROM courses
                     WHERE course_id = %s
                       AND teacher_id = %s
                       AND is_active = TRUE
-                      AND archived_at IS NULL
-                    """,
-                    (course_id, teacher_id),
-                )
+                      AND archived_at IS NULL;
+                """, (course_id, teacher_id))
 
                 if not cur.fetchone():
                     return False, "Course not found or unavailable."
 
-                cur.execute(
-                    """
+                cur.execute("""
                     INSERT INTO assessments (
                         course_id,
                         assessment_name,
@@ -762,20 +916,29 @@ def create_assessment(
                         is_published
                     )
                     VALUES (%s, %s, %s, %s, %s, %s, %s, FALSE)
-                    RETURNING assessment_id
-                    """,
-                    (
-                        course_id,
-                        name,
-                        description or None,
-                        duration_minutes,
-                        max_attempts,
-                        start_time,
-                        end_time,
-                    ),
-                )
+                    RETURNING assessment_id;
+                """, (
+                    course_id,
+                    name,
+                    description or None,
+                    duration_minutes,
+                    max_attempts,
+                    start_time,
+                    end_time,
+                ))
 
-                cur.fetchone()
+                assessment_id = cur.fetchone()[0]
+
+                # Default to all currently active retrieval indexes.
+                cur.execute("""
+                    INSERT INTO assessment_retrieval_indexes (
+                        assessment_id,
+                        index_id
+                    )
+                    SELECT %s, index_id
+                    FROM retrieval_indexes
+                    WHERE is_active = TRUE;
+                """, (assessment_id,))
 
         return True, "Assessment created successfully!"
 
@@ -783,14 +946,12 @@ def create_assessment(
         conn.close()
 
 
-
 def get_teacher_assessment_details(teacher_id, assessment_id):
     conn = get_connection()
 
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                """
+            cur.execute("""
                 SELECT
                     a.assessment_id::TEXT,
                     a.assessment_name,
@@ -817,15 +978,19 @@ def get_teacher_assessment_details(teacher_id, assessment_id):
                 WHERE a.assessment_id = %s
                   AND c.teacher_id = %s
                   AND c.is_active = TRUE
-                  AND c.archived_at IS NULL
-                """,
-                (assessment_id, teacher_id),
-            )
+                  AND c.archived_at IS NULL;
+            """, (assessment_id, teacher_id))
 
             row = cur.fetchone()
 
         if not row:
             return None
+
+        # Fetch the assessment's selected retrieval indexes.
+        selected_indexes = get_assessment_retrieval_indexes(
+            teacher_id,
+            assessment_id,
+        )
 
         return {
             "id": row[0],
@@ -839,10 +1004,12 @@ def get_teacher_assessment_details(teacher_id, assessment_id):
             "start_time": row[8],
             "end_time": row[9],
             "submission_count": row[10],
+            "retrieval_indexes": selected_indexes,
         }
 
     finally:
         conn.close()
+
 
 
 def set_assessment_published(
@@ -862,9 +1029,7 @@ def set_assessment_published(
         with conn:
             with conn.cursor() as cur:
 
-                # Lock the assessment while validating and publishing it.
-                cur.execute(
-                    """
+                cur.execute("""
                     SELECT
                         a.is_published,
                         a.start_time,
@@ -880,10 +1045,8 @@ def set_assessment_published(
                       AND c.is_active = TRUE
                       AND c.archived_at IS NULL
 
-                    FOR UPDATE OF a
-                    """,
-                    (assessment_id, teacher_id),
-                )
+                    FOR UPDATE OF a;
+                """, (assessment_id, teacher_id))
 
                 assessment = cur.fetchone()
 
@@ -907,14 +1070,12 @@ def set_assessment_published(
                         "The end time must be later than the start time.",
                     )
 
-                cur.execute(
-                    """
+                # Validate questions.
+                cur.execute("""
                     SELECT COUNT(*)
                     FROM assessment_questions
-                    WHERE assessment_id = %s
-                    """,
-                    (assessment_id,),
-                )
+                    WHERE assessment_id = %s;
+                """, (assessment_id,))
 
                 question_count = cur.fetchone()[0]
 
@@ -924,19 +1085,50 @@ def set_assessment_published(
                         "Add at least one question before publishing.",
                     )
 
-                cur.execute(
-                    """
+                # Validate that at least one retrieval index is selected
+                # and that all selected indexes are still active.
+                cur.execute("""
+                    SELECT
+                        COUNT(*),
+                        COUNT(*) FILTER (WHERE ri.is_active = TRUE)
+
+                    FROM assessment_retrieval_indexes ari
+
+                    JOIN retrieval_indexes ri
+                        ON ri.index_id = ari.index_id
+
+                    WHERE ari.assessment_id = %s;
+                """, (assessment_id,))
+
+                total_indexes, active_indexes = cur.fetchone()
+
+                if total_indexes == 0:
+                    return (
+                        False,
+                        "Select at least one retrieval index before publishing.",
+                    )
+
+                if total_indexes != active_indexes:
+                    return (
+                        False,
+                        "One or more selected retrieval indexes are inactive. "
+                        "Update the selection before publishing.",
+                    )
+
+                # Publish. The selected index mappings are now frozen
+                # because update_assessment_retrieval_indexes rejects
+                # published assessments.
+                cur.execute("""
                     UPDATE assessments
                     SET is_published = TRUE
-                    WHERE assessment_id = %s
-                    """,
-                    (assessment_id,),
-                )
+                    WHERE assessment_id = %s;
+                """, (assessment_id,))
 
         return True, "Assessment published successfully!"
 
     finally:
         conn.close()
+
 
 # -----------------------------------
 # COURSE ASSESSMENTS
@@ -1420,6 +1612,58 @@ def remove_assessment_question(
 
 from psycopg2.extras import RealDictCursor
 
+def retry_submission_grading(teacher_id, submission_id):
+    """
+    Trigger or retry AI grading for a submission belonging
+    to one of the teacher's courses.
+    """
+
+    conn = get_connection()
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    s.student_id::TEXT,
+                    s.status
+                FROM submissions s
+                JOIN assessments a
+                    ON a.assessment_id = s.assessment_id
+                JOIN courses c
+                    ON c.course_id = a.course_id
+                WHERE s.submission_id = %s
+                  AND c.teacher_id = %s
+                  AND s.status IN ('submitted', 'graded');
+                """,
+                (submission_id, teacher_id),
+            )
+
+            submission = cur.fetchone()
+
+        if not submission:
+            return {
+                "success": False,
+                "message": "Submission not found or access denied.",
+            }
+
+        student_id = submission[0]
+
+        from backend.grader_service import grade_submission
+
+        return grade_submission(
+            student_id,
+            submission_id,
+        )
+
+    except Exception as e:
+        return {
+            "success": False,
+            "message": f"Unable to grade submission: {e}",
+        }
+
+    finally:
+        conn.close()
 
 def get_teacher_submission_options(teacher_id):
     """Return course and assessment options for the submissions filters."""

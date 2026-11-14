@@ -182,6 +182,7 @@ def render_statistics(data):
 # PERFORMANCE CHART
 # =========================================================
 
+
 def render_progress_chart(attempts):
     st.markdown("### Performance over time")
     st.caption(
@@ -215,9 +216,8 @@ def render_progress_chart(attempts):
     st.line_chart(
         df,
         y="Score",
-        y_min=0,
-        y_max=100,
     )
+
 
 
 # =========================================================
@@ -225,6 +225,7 @@ def render_progress_chart(attempts):
 # =========================================================
 
 def open_result(submission_id):
+    st.session_state.page = "assessments"
     st.session_state.selected_submission_id = submission_id
     st.session_state.assessment_view = "result"
     st.session_state.active_submission_id = None

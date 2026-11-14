@@ -15,8 +15,6 @@ from typing import Literal
 PROJECT_ROOT = Path(__file__).resolve().parent
 EMBEDDINGS_DIR = PROJECT_ROOT / "embeddings"
 
-DATASETS = ["SAF", "EngSAF"]
-
 MODEL_NAME = "qwen2.5:7b-instruct"
 OLLAMA_URL = "http://127.0.0.1:11434"
 
@@ -41,103 +39,204 @@ print("Jina-ColBERT v2 loaded successfully!")
 
 
 # --------------------------------------------------
-# Load saved embeddings
+# Embedding index cache
 # --------------------------------------------------
 
-print("\nLoading saved Jina-ColBERT embeddings...")
+# Cache format:
+# {
+#     resolved_path: {
+#         "mtime": file_modification_time,
+#         "embeddings": ...,
+#         "entries": [...]
+#     }
+# }
 
-embeddings = {}
-collections = {}
+loaded_indexes = {}
 
-for dataset in DATASETS:
 
-    embedding_path = (
-        EMBEDDINGS_DIR /
-        f"jina_{dataset.lower()}_embeddings.pt"
-    )
+def load_index(index_metadata):
+    """
+    Load an embedding index from its database metadata.
 
-    if not embedding_path.exists():
-        raise FileNotFoundError(
-            f"Embedding file not found: {embedding_path}"
+    The supplied path must resolve to a file inside EMBEDDINGS_DIR.
+    Loaded indexes are cached to avoid repeatedly reading large files.
+    """
+
+    index_name = index_metadata.get("name")
+    index_version = index_metadata.get("version")
+    embedding_path = index_metadata.get("embedding_path")
+
+    if not isinstance(embedding_path, str) or not embedding_path.strip():
+        raise ValueError("Index embedding path is missing.")
+
+    path = Path(embedding_path)
+
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+
+    path = path.resolve()
+    allowed_directory = EMBEDDINGS_DIR.resolve()
+
+    if not path.is_relative_to(allowed_directory):
+        raise ValueError(
+            f"Index path is outside the embeddings directory: {path}"
         )
 
-    print(f"\nLoading {dataset}...")
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Embedding file not found for index {index_name}: {path}"
+        )
+
+    modified_time = path.stat().st_mtime
+
+    # Reuse the cached index if the file has not changed.
+    cached = loaded_indexes.get(str(path))
+
+    if cached and cached["mtime"] == modified_time:
+        return cached
+
+    print(
+        f"\nLoading index: {index_name} ({index_version})"
+    )
 
     data = torch.load(
-        embedding_path,
+        path,
         map_location="cpu",
         weights_only=False
     )
 
-    embeddings[dataset] = data["embeddings"]
-    collections[dataset] = data["entries"]
+    if "embeddings" not in data or "entries" not in data:
+        raise ValueError(
+            f"Invalid embedding file format: {path}"
+        )
 
-    print("Documents:", len(collections[dataset]))
-    print("Embeddings:", len(embeddings[dataset]))
-    print("First embedding shape:", embeddings[dataset][0].shape)
+    index_data = {
+        "mtime": modified_time,
+        "embeddings": data["embeddings"],
+        "entries": data["entries"],
+    }
 
-print("\nAll embedding collections loaded!")
+    if len(index_data["embeddings"]) != len(index_data["entries"]):
+        raise ValueError(
+            f"Embedding and entry counts do not match for {index_name}."
+        )
+
+    loaded_indexes[str(path)] = index_data
+
+    print("Documents:", len(index_data["entries"]))
+    print("Embeddings:", len(index_data["embeddings"]))
+    print("First embedding shape:", index_data["embeddings"][0].shape)
+
+    return index_data
 
 
 # --------------------------------------------------
 # Jina-ColBERT Retriever
 # --------------------------------------------------
 
-def search(dataset, query, k=DEFAULT_K):
-    if dataset not in embeddings:
-        raise ValueError(f"Unknown dataset: {dataset}")
+def search_index(index_metadata, query, k=DEFAULT_K):
+    """
+    Retrieve the top-k candidates from one selected index.
+    """
 
-    k = min(int(k), MAX_K, len(collections[dataset]))
+    index_data = load_index(index_metadata)
+
+    embeddings = index_data["embeddings"]
+    entries = index_data["entries"]
+
+    if len(entries) == 0:
+        return []
+
+    k = min(int(k), MAX_K, len(entries))
 
     if k < 1:
-        raise ValueError("No indexed examples available.")
+        return []
 
     query_embedding = model.encode_query([query])
 
+    # Match the saved document embedding dtype.
     query_embedding = [
-        embedding.to(dtype=embeddings[dataset][0].dtype)
+        embedding.to(dtype=embeddings[0].dtype)
         for embedding in query_embedding
     ]
 
-    print("\n--- RETRIEVAL DTYPE DEBUG ---")
-    print("Query embedding type:", type(query_embedding))
-
-    if isinstance(query_embedding, list):
-        print("Query item type:", type(query_embedding[0]))
-        print("Query dtype:", query_embedding[0].dtype)
-        print("Query shape:", query_embedding[0].shape)
-    else:
-        print("Query dtype:", query_embedding.dtype)
-        print("Query shape:", query_embedding.shape)
-
-    print("Document embedding type:", type(embeddings[dataset]))
-    print("Document dtype:", embeddings[dataset][0].dtype)
-    print("Document shape:", embeddings[dataset][0].shape)
-
-    print("--- END DEBUG ---")
-
     scores = model.similarity(
         query_embedding,
-        embeddings[dataset]
+        embeddings
     )
 
-    top_scores, top_indices = torch.topk(scores[0], k=k)
+    top_scores, top_indices = torch.topk(
+        scores[0],
+        k=k
+    )
 
-    topk = []
+    results = []
 
     for rank, (score, idx) in enumerate(
         zip(top_scores, top_indices),
         start=1
     ):
+
         pid = idx.item()
-        topk.append({
-            "text": collections[dataset][pid],
+
+        results.append({
+            "text": entries[pid],
             "pid": pid,
             "rank": rank,
-            "score": score.item()
+            "score": float(score.item()),
+            "index_id": index_metadata.get("id"),
+            "index_name": index_metadata.get("name"),
+            "index_version": index_metadata.get("version"),
         })
 
-    return topk
+    return results
+
+
+def search_selected_indexes(indexes, query, k=DEFAULT_K):
+    """
+    Retrieve from all selected indexes, merge the candidates,
+    and return one global top-k list.
+    """
+
+    if not isinstance(indexes, list) or not indexes:
+        raise ValueError(
+            "At least one retrieval index must be selected."
+        )
+
+    candidates = []
+
+    for index_metadata in indexes:
+
+        if not isinstance(index_metadata, dict):
+            raise ValueError("Invalid index metadata.")
+
+        retrieved = search_index(
+            index_metadata=index_metadata,
+            query=query,
+            k=k
+        )
+
+        candidates.extend(retrieved)
+
+    if not candidates:
+        raise ValueError(
+            "No retrieval candidates were found in the selected indexes."
+        )
+
+    # Similarity scores come from the same Jina-ColBERT model,
+    # so candidates can be ranked together.
+    candidates.sort(
+        key=lambda item: item["score"],
+        reverse=True
+    )
+
+    # Keep one shared top-k, not k results per index.
+    final_results = candidates[:k]
+
+    for rank, item in enumerate(final_results, start=1):
+        item["rank"] = rank
+
+    return final_results
 
 
 # --------------------------------------------------
@@ -230,23 +329,36 @@ def grade_student_answer(
     question,
     reference_answer,
     student_answer,
-    dataset="SAF",
+    indexes,
     k=DEFAULT_K
 ):
 
-    # Retrieve similar scored examples
-    retrieved = search(
-        dataset=dataset,
+    if not student_answer.strip():
+        return {
+            "label": "incorrect",
+            "score": 0.0,
+            "feedback": "No answer was provided for this question.",
+            "examples": [],
+        }
+
+    # Retrieve one shared set of examples from all selected indexes.
+    retrieved = search_selected_indexes(
+        indexes=indexes,
         query=student_answer,
         k=k
     )
 
     similar_scored_examples = "\n\n".join(
-        f"Example {i + 1}:\n{item['text']}"
+        (
+            f"Example {i + 1} "
+            f"[Source: {item['index_name']} "
+            f"{item['index_version']}]:\n"
+            f"{item['text']}"
+        )
         for i, item in enumerate(retrieved)
     )
 
-    # Generate grading prediction
+    # Generate grading prediction.
     with dspy.context(
         lm=llm,
         adapter=adapter
@@ -279,7 +391,8 @@ def health():
     return jsonify(
         status="ok",
         model=MODEL_NAME,
-        datasets=DATASETS
+        retriever="Jina-ColBERT v2",
+        cached_indexes=len(loaded_indexes)
     )
 
 
@@ -296,20 +409,23 @@ def grade():
         reference_answer = data.get("reference_answer")
         student_answer = data.get("student_answer")
 
-        dataset = data.get("dataset", "SAF")
+        indexes = data.get("indexes")
         k = data.get("k", DEFAULT_K)
 
         if not all(
             isinstance(value, str) and value.strip()
-            for value in [question, reference_answer, student_answer]
+            for value in [question, reference_answer]
         ):
             return jsonify(
-                error="Question, reference answer and student answer are required."
+                error="Question and reference answer are required."
             ), 400
 
-        if dataset not in DATASETS:
+        if not isinstance(student_answer, str):
+            return jsonify(error="Student answer must be a string."), 400
+
+        if not isinstance(indexes, list) or not indexes:
             return jsonify(
-                error=f"Unknown dataset: {dataset}"
+                error="At least one retrieval index must be selected."
             ), 400
 
         try:
@@ -317,14 +433,16 @@ def grade():
         except (TypeError, ValueError):
             return jsonify(error="k must be an integer."), 400
 
-        if k < 1:
-            return jsonify(error="k must be at least 1."), 400
+        if k < 1 or k > MAX_K:
+            return jsonify(
+                error=f"k must be between 1 and {MAX_K}."
+            ), 400
 
         result = grade_student_answer(
             question=question,
             reference_answer=reference_answer,
             student_answer=student_answer,
-            dataset=dataset,
+            indexes=indexes,
             k=k
         )
 
@@ -350,7 +468,7 @@ if __name__ == "__main__":
     print("=" * 60)
 
     print("Model:", MODEL_NAME)
-    print("Datasets:", DATASETS)
+    print("Retriever: Jina-ColBERT v2")
     print("Port:", PORT)
 
     print("\nStarting Flask server...")

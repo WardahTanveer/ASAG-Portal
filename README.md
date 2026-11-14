@@ -57,6 +57,65 @@ The grading component is based on the research paper *Beyond Scores* (Fateen et 
 
 ---
 
+## Dataset Sources and Preparation
+
+The project uses two datasets for retrieval-based automatic short-answer grading.
+
+### 1. SAF Dataset
+
+- **Source:** [Modular RAG-Based ASAS-F Repository](https://github.com/mennafateen/modular-asas-f-rag)
+- The processed SAF training data was obtained from the repository's `data` directory.
+- The dataset is used to construct the default retrieval index.
+
+### 2. EngSAF Dataset
+
+- **Source:** [EngSAF Repository](https://github.com/dishankaggarwal/EngSAF)
+- **Access method:** The dataset was obtained by submitting the [Dataset Access Request Form](https://forms.gle/).
+- Access is subject to the dataset's terms of use. Redistribution is prohibited.
+
+### Dataset Preparation
+
+To regenerate the retrieval embeddings, place the processed training CSV files in the following directory structure:
+
+```text
+ASAG-Portal/
+├── data/
+│   └── processed/
+│       ├── SAF/
+│       │   └── saf_train.csv
+│       └── EngSAF/
+│           └── engsaf_train.csv
+│
+└── embeddings/
+    └── indexer.py
+```
+
+Both CSV files must contain the following columns:
+
+| Column | Description |
+|---|---|
+| `question` | Assessment question |
+| `student` | Student answer |
+| `reference` | Reference answer |
+| `label` | Human-assigned grading label |
+| `score` | Human-assigned numerical score |
+| `feedback` | Human-provided feedback |
+
+Run the indexer from the project root:
+
+```bash
+python embeddings/indexer.py
+```
+
+This generates:
+
+- `embeddings/jina_saf_embeddings.pt`
+- `embeddings/jina_engsaf_embeddings.pt`
+
+**Note:** Embedding generation is an optional preprocessing step. Users with the required pre-generated embedding files can skip this step and proceed directly to running the grading server.
+
+**Dataset restrictions:** Users must obtain access to EngSAF independently and comply with its terms of use. Do not redistribute the dataset or derived artifacts containing its original textual examples without appropriate permission.
+
 ## Installation and Setup
 
 ### 1. Clone the repository

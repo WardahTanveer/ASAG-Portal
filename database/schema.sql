@@ -130,7 +130,7 @@ CREATE TABLE grading_results (
     feedback TEXT,
     model_name VARCHAR(100),
     retriever_name VARCHAR(100),
-    index_version VARCHAR(100),
+    index_version TEXT,
     graded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (answer_id, run_number)
 );
@@ -146,6 +146,29 @@ CREATE TABLE teacher_reviews (
     comments TEXT,
     reviewed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (answer_id, review_number)
+);
+
+CREATE TABLE retrieval_indexes (
+    index_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    index_name VARCHAR(200) NOT NULL,
+    dataset_name VARCHAR(150) NOT NULL,
+    index_version VARCHAR(100) NOT NULL,
+    embedding_path TEXT NOT NULL,
+    created_by UUID REFERENCES teachers(teacher_id),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    UNIQUE (index_name, index_version)
+);
+
+CREATE TABLE assessment_retrieval_indexes (
+    assessment_id UUID NOT NULL
+        REFERENCES assessments(assessment_id) ON DELETE RESTRICT,
+
+    index_id UUID NOT NULL
+        REFERENCES retrieval_indexes(index_id) ON DELETE RESTRICT,
+
+    PRIMARY KEY (assessment_id, index_id)
 );
 
 CREATE INDEX idx_courses_teacher

@@ -1,8 +1,8 @@
-
 from datetime import datetime, timezone
 import html
 import streamlit as st
 
+from backend.grader_service import grade_submission
 from backend.student_service import (
     get_student_assessments,
     get_student_assessment_details,
@@ -324,7 +324,8 @@ def submit_attempt(
     auto_submit=False,
 ):
     """
-    Collect current widget values and submit the attempt.
+    Save the student's answers, then trigger AI grading.
+    Navigate to results even if grading is unsuccessful.
     """
 
     answers = []
@@ -349,6 +350,10 @@ def submit_attempt(
         return
 
     try:
+        # ---------------------------------------------
+        # STEP 1: SAVE THE SUBMISSION
+        # ---------------------------------------------
+
         success, message = save_assessment_submission(
             student_id,
             submission_id,
@@ -356,17 +361,78 @@ def submit_attempt(
             auto_submit=auto_submit,
         )
 
-        if success:
-            st.session_state.assessment_view = "result"
-            st.session_state.selected_submission_id = submission_id
-            st.session_state.active_submission_id = None
-            st.session_state.pop(
-                f"auto-submit-attempted-{submission_id}",
-                None,
-            )
-            st.rerun()
+        if not success:
+            st.error(message)
+            return
 
-        st.error(message)
+        # The submission is now safely saved.
+        st.session_state.assessment_view = "result"
+        st.session_state.selected_submission_id = submission_id
+        st.session_state.active_submission_id = None
+
+        st.session_state.pop(
+            f"auto-submit-attempted-{submission_id}",
+            None,
+        )
+
+        # ---------------------------------------------
+        # STEP 2: TRIGGER AI GRADING
+        # ---------------------------------------------
+
+        grading_status = st.status(
+            "AI grading in progress...",
+            expanded=True,
+        )
+
+        try:
+            grading_status.write(
+                "Evaluating your submitted answers using the AI grading system."
+            )
+
+            grading_result = grade_submission(
+                student_id,
+                submission_id,
+            )
+
+            if grading_result["success"]:
+                st.session_state.pop(
+                    f"grading-notice-{submission_id}",
+                    None,
+                )
+
+                grading_status.update(
+                    label="AI grading completed!",
+                    state="complete",
+                    expanded=False,
+                )
+
+            else:
+                st.session_state[
+                    f"grading-notice-{submission_id}"
+                ] = grading_result["message"]
+
+                grading_status.update(
+                    label="AI grading incomplete",
+                    state="error",
+                    expanded=True,
+                )
+
+        except Exception as e:
+            st.session_state[
+                f"grading-notice-{submission_id}"
+            ] = str(e)
+
+            grading_status.update(
+                label="AI grading encountered an error",
+                state="error",
+                expanded=True,
+            )
+
+        # ---------------------------------------------
+        # STEP 3: OPEN RESULTS
+        # ---------------------------------------------
+
+        st.rerun()
 
     except Exception as e:
         st.error("Unable to submit your assessment.")
@@ -413,12 +479,17 @@ def render_timed_assessment(
         if remaining_seconds <= 0:
             st.error("Time is up! Submitting your answers automatically...")
 
-            submit_attempt(
-                student_id,
-                submission_id,
-                questions,
-                auto_submit=True,
-            )
+            auto_submit_key = f"auto-submit-attempted-{submission_id}"
+
+            if not st.session_state.get(auto_submit_key, False):
+                st.session_state[auto_submit_key] = True
+
+                submit_attempt(
+                    student_id,
+                    submission_id,
+                    questions,
+                    auto_submit=True,
+                )
 
             return
 
@@ -570,12 +641,6 @@ def render_result(student_id, submission_id):
         f"· Attempt {result['attempt_number']}"
     )
 
-    if result["status"] == "submitted":
-        st.info(
-            "Your submission has been received. "
-            "AI grading results will appear here once grading is complete."
-        )
-
     total_possible = sum(
         question["max_marks"]
         for question in result["results"]
@@ -593,7 +658,98 @@ def render_result(student_id, submission_id):
 
         if score is not None:
             scored += score * question["max_marks"]
+
+        if question["model_score"] is not None:
             scored_questions += 1
+
+    total_questions = len(result["results"])
+
+    if result["status"] == "submitted" and scored_questions < total_questions:
+        st.warning("AI grading is pending or incomplete.")
+
+        if total_questions:
+            progress = scored_questions / total_questions
+
+            st.progress(
+                progress,
+                text=(
+                    f"Grading progress: "
+                    f"{scored_questions}/{total_questions} questions"
+                ),
+            )
+
+        if scored_questions == 0:
+            st.caption("Grading has not produced any results yet.")
+        else:
+            st.caption(
+                "Some answers have been graded. "
+                "The remaining answers are awaiting grading."
+            )
+
+        grading_notice = st.session_state.get(
+            f"grading-notice-{submission_id}"
+        )
+
+        if grading_notice:
+            st.error(f"Grading status: {grading_notice}")
+
+        if st.button(
+            "Retry AI grading",
+            icon=":material/refresh:",
+            type="primary",
+        ):
+            grading_status = st.status(
+                "Retrying AI grading...",
+                expanded=True,
+            )
+
+            try:
+                grading_status.write(
+                    "Processing the answers that do not yet have grading results."
+                )
+
+                grading_result = grade_submission(
+                    student_id,
+                    submission_id,
+                )
+
+                if grading_result["success"]:
+                    st.session_state.pop(
+                        f"grading-notice-{submission_id}",
+                        None,
+                    )
+
+                    grading_status.update(
+                        label="AI grading completed!",
+                        state="complete",
+                        expanded=False,
+                    )
+
+                else:
+                    st.session_state[
+                        f"grading-notice-{submission_id}"
+                    ] = grading_result["message"]
+
+                    grading_status.update(
+                        label="AI grading remains incomplete",
+                        state="error",
+                        expanded=True,
+                    )
+
+                st.rerun()
+
+            except Exception as e:
+                st.session_state[
+                    f"grading-notice-{submission_id}"
+                ] = str(e)
+
+                grading_status.update(
+                    label="Unable to complete AI grading",
+                    state="error",
+                    expanded=True,
+                )
+
+                st.rerun()
 
     col1, col2, col3 = st.columns(3)
 
@@ -662,11 +818,6 @@ def render_result(student_id, submission_id):
 
                 if question["teacher_feedback"]:
                     st.write(question["teacher_feedback"])
-
-                if question["teacher_comments"]:
-                    st.caption(
-                        f"Teacher comments: {question['teacher_comments']}"
-                    )
 
             if question["model_name"] or question["retriever_name"]:
                 st.caption(

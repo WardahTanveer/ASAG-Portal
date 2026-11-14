@@ -6,6 +6,7 @@ from backend.teacher_service import (
     get_teacher_submissions,
     get_teacher_submission_details,
     save_teacher_review,
+    retry_submission_grading,
 )
 
 def safe_html(value, fallback=""):
@@ -353,6 +354,59 @@ def render_submission_list(teacher_id):
 
         st.divider()
 
+def retry_grading(teacher_id, submission_id):
+    grading_status = st.status(
+        "AI grading in progress...",
+        expanded=True,
+    )
+
+    try:
+        grading_status.write(
+            "Processing answers that are still awaiting grading..."
+        )
+
+        result = retry_submission_grading(
+            teacher_id,
+            submission_id,
+        )
+
+        st.session_state[
+            f"grading-notice-{submission_id}"
+        ] = {
+            "success": result.get("success", False),
+            "message": result.get("message", "No response message."),
+            "graded_count": result.get("graded_count"),
+            "total_count": result.get("total_count"),
+        }
+
+        if result.get("success"):
+            grading_status.update(
+                label="AI grading completed!",
+                state="complete",
+                expanded=False,
+            )
+        else:
+            grading_status.update(
+                label="AI grading incomplete",
+                state="error",
+                expanded=True,
+            )
+
+    except Exception as e:
+        st.session_state[
+            f"grading-notice-{submission_id}"
+        ] = {
+            "success": False,
+            "message": str(e),
+        }
+
+        grading_status.update(
+            label="AI grading encountered an error",
+            state="error",
+            expanded=True,
+        )
+
+    st.rerun()
 
 def render_submission_details(teacher_id, submission_id):
     data = get_teacher_submission_details(
@@ -410,6 +464,74 @@ def render_submission_details(teacher_id, submission_id):
     if not answers:
         st.info("This submission does not contain any answers.")
         return
+
+    # -----------------------------------------------------
+    # AI GRADING PROGRESS
+    # -----------------------------------------------------
+
+    total_questions = len(answers)
+
+    graded_questions = sum(
+        1
+        for answer in answers
+        if answer["model_score"] is not None
+    )
+
+    st.markdown("### AI grading progress")
+
+    progress = (
+        graded_questions / total_questions
+        if total_questions > 0
+        else 0
+    )
+
+    st.progress(
+        progress,
+        text=(
+            f"{graded_questions}/{total_questions} "
+            f"questions graded"
+        ),
+    )
+
+    if graded_questions < total_questions:
+        remaining = total_questions - graded_questions
+
+        st.warning(
+            f"{remaining} answer(s) are still awaiting AI grading."
+        )
+
+        if st.button(
+            "Retry AI grading",
+            icon=":material/refresh:",
+            type="primary",
+            use_container_width=True,
+            key=f"retry-grading-{submission_id}",
+        ):
+            retry_grading(
+                teacher_id,
+                submission_id,
+            )
+
+    else:
+        st.success("All answers have been graded.")
+
+    st.divider()
+
+    grading_notice = st.session_state.get(
+        f"grading-notice-{submission_id}"
+    )
+
+    if grading_notice:
+        if grading_notice["success"]:
+            st.success(grading_notice["message"])
+        else:
+            st.error(
+                f"Grading failed: {grading_notice['message']}"
+            )
+
+    # -----------------------------------------------------
+    # INDIVIDUAL ANSWER REVIEWS
+    # -----------------------------------------------------
 
     for answer in answers:
         answer_id = str(answer["answer_id"])

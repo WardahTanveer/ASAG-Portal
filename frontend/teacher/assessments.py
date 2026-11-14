@@ -12,6 +12,8 @@ from backend.teacher_service import (
     get_assessment_questions,
     add_question_to_assessment,
     remove_assessment_question,
+    get_available_retrieval_indexes,
+    update_assessment_retrieval_indexes,
 )
 
 # -----------------------------------
@@ -302,6 +304,7 @@ def render_assessment_list(teacher_id):
 # ASSESSMENT QUESTION EDITOR
 # -----------------------------------
 
+
 def render_assessment_questions(teacher_id, assessment):
 
     assessment_id = assessment["id"]
@@ -397,22 +400,13 @@ def render_assessment_questions(teacher_id, assessment):
                         st.error(f"Could not remove question: {e}")
 
     # -----------------------------------
-    # EDITING RESTRICTIONS
+    # ADD QUESTION
     # -----------------------------------
 
-    if assessment["is_published"]:
-        st.info(
-            "This assessment has been published and is now locked. "
-            "Its questions and reference answers can no longer be changed."
-        )
+    if not editable:
         return
 
-        st.divider()
-
-    # -----------------------------------
-    # QUESTION SELECTION
-    # -----------------------------------
-
+    st.divider()
     st.markdown("### Add a question")
 
     assigned_ids = {
@@ -433,6 +427,7 @@ def render_assessment_questions(teacher_id, assessment):
     }
 
     for question in available_questions:
+
         preview = " ".join(
             question["question_text"].split()
         )
@@ -454,7 +449,6 @@ def render_assessment_questions(teacher_id, assessment):
         for question in available_questions
     }
 
-    # Change the widget key after saving to reset the editor.
     editor_nonce = st.session_state.get(
         "question_editor_nonce",
         0,
@@ -494,7 +488,7 @@ def render_assessment_questions(teacher_id, assessment):
     )
 
     # -----------------------------------
-    # EDITABLE QUESTION FORM
+    # QUESTION FORM
     # -----------------------------------
 
     with st.form(f"assessment-question-form-{editor_key}"):
@@ -573,12 +567,170 @@ def render_assessment_questions(teacher_id, assessment):
                 st.error(f"Could not add question: {e}")
 
 
+
+# -----------------------------------
+# ASSESSMENT RETRIEVAL INDEX SELECTION
+# -----------------------------------
+
+
+def render_assessment_indexes(teacher_id, assessment):
+
+    assessment_id = assessment["id"]
+    is_published = assessment["is_published"]
+
+    st.markdown("### Retrieval indexes")
+
+    st.caption(
+        "Choose which repositories of graded answers the AI grader "
+        "can retrieve examples from when evaluating this assessment."
+    )
+
+    try:
+        available_indexes = get_available_retrieval_indexes()
+
+    except Exception as e:
+        st.error(f"Unable to load retrieval indexes: {e}")
+        return
+
+    selected_indexes = assessment.get("retrieval_indexes", [])
+
+    # -----------------------------------
+    # PUBLISHED ASSESSMENT: READ ONLY
+    # -----------------------------------
+
+    if is_published:
+
+        if not selected_indexes:
+            st.warning("No retrieval indexes are assigned to this assessment.")
+            return
+
+        st.info(
+            "This assessment is published. Its retrieval-index selection "
+            "is locked and cannot be changed."
+        )
+
+        for index in selected_indexes:
+
+            status = "Active" if index["is_active"] else "Inactive"
+
+            st.markdown(
+                f"- **{index['name']}** "
+                f"({index['dataset_name']} · {index['version']}) "
+                f"— {status}"
+            )
+
+        return
+
+    # -----------------------------------
+    # DRAFT ASSESSMENT: EDITABLE
+    # -----------------------------------
+
+    if not available_indexes:
+        st.warning(
+            "There are currently no active retrieval indexes in the pool. "
+            "Register an index before publishing this assessment."
+        )
+        return
+
+    index_lookup = {
+        index["id"]: index
+        for index in available_indexes
+    }
+
+    index_options = list(index_lookup.keys())
+
+    saved_ids = [
+        index["id"]
+        for index in selected_indexes
+        if index["id"] in index_lookup
+    ]
+
+    default_ids = saved_ids if saved_ids else index_options
+
+    selector_key = f"retrieval-index-selector-{assessment_id}"
+
+    # Handle selection shortcuts before creating the multiselect widget.
+    col1, col2 = st.columns(2)
+
+    with col1:
+        if st.button(
+            "Select all",
+            key=f"select-all-indexes-{assessment_id}",
+            use_container_width=True,
+        ):
+            st.session_state[selector_key] = index_options
+            st.rerun()
+
+    with col2:
+        if st.button(
+            "Clear selection",
+            key=f"clear-indexes-{assessment_id}",
+            use_container_width=True,
+        ):
+            st.session_state[selector_key] = []
+            st.rerun()
+
+    # Initialize the widget state for this assessment.
+    if selector_key not in st.session_state:
+        st.session_state[selector_key] = default_ids
+
+    selected_ids = st.multiselect(
+        "Select retrieval indexes",
+        options=index_options,
+        format_func=lambda index_id: (
+            f"{index_lookup[index_id]['name']} "
+            f"({index_lookup[index_id]['dataset_name']} · "
+            f"{index_lookup[index_id]['version']})"
+        ),
+        key=selector_key,
+        help=(
+            "All active indexes are selected by default. "
+            "You can choose any combination."
+        ),
+    )
+
+    st.caption(
+        f"{len(selected_ids)} of {len(available_indexes)} "
+        "available indexes selected."
+    )
+
+    if not selected_ids:
+        st.warning(
+            "You have not selected any retrieval indexes. "
+            "At least one must be selected before publishing."
+        )
+
+    if st.button(
+        "Save index selection",
+        key=f"save-retrieval-indexes-{assessment_id}",
+        type="primary",
+        use_container_width=True,
+    ):
+
+        try:
+            success, message = update_assessment_retrieval_indexes(
+                teacher_id=teacher_id,
+                assessment_id=assessment_id,
+                selected_index_ids=selected_ids,
+            )
+
+            if success:
+                st.success(message)
+                st.rerun()
+
+            else:
+                st.error(message)
+
+        except Exception as e:
+            st.error(f"Could not save retrieval-index selection: {e}")
+
+
 # -----------------------------------
 # ASSESSMENT DETAILS
 # -----------------------------------
 
-
 def render_assessment_details(teacher_id, assessment_id):
+
     assessment = get_teacher_assessment_details(
         teacher_id,
         assessment_id,
@@ -635,8 +787,22 @@ def render_assessment_details(teacher_id, assessment_id):
 
     st.divider()
 
-    # Question selection and management
+    # -----------------------------------
+    # QUESTIONS
+    # -----------------------------------
+
     render_assessment_questions(
+        teacher_id,
+        assessment,
+    )
+
+    st.divider()
+
+    # -----------------------------------
+    # RETRIEVAL INDEX SELECTION
+    # -----------------------------------
+
+    render_assessment_indexes(
         teacher_id,
         assessment,
     )
