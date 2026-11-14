@@ -49,6 +49,10 @@ htmlcov/
 *.safetensors
 *.gguf
 
+# Dataset files and generated embeddings
+data/processed/
+embeddings/*.pt
+
 # Temporary files
 *.tmp
 *.bak

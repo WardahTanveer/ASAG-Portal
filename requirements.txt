@@ -1,5 +1,14 @@
+# Frontend
 streamlit>=1.37
+
+# Backend / Database
 requests
-pandas
+pandas==2.2.3
 psycopg2-binary
 bcrypt
+flask
+
+# AI Grading / Retrieval
+sentence-transformers>=6.0.0
+dspy==3.3.1
+einops

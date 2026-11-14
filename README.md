@@ -109,7 +109,43 @@ Apply the project's database schema and seed data to initialize the application.
 
 **Important:** Do not commit `secrets.toml` or other files containing database credentials.
 
-### 5. Run the application
+### 5. AI Grading Setup
+
+The AI grading module uses [Ollama](https://ollama.com/) to run the Qwen 2.5 7B Instruct model locally.
+
+**i. Install Ollama**
+
+Download and install Ollama from [ollama.com](https://ollama.com/).
+
+**ii. Download the model**
+
+Open a terminal and run:
+
+```bash
+ollama pull qwen2.5:7b-instruct
+```
+
+**iii. Start the Ollama service**
+
+Ollama normally runs automatically after installation. If it is not already running, start it with:
+
+```bash
+ollama serve
+```
+
+**iv. Start the grading server**
+
+From the project root, activate the Python virtual environment and run:
+
+```bash
+python grader_server.py
+```
+
+The grading API runs locally at `http://127.0.0.1:8000`.
+
+**Note:** The AI grading functionality requires Ollama and the downloaded model to be available locally. The Streamlit portal and database can be run independently of the grading server, but AI-based grading will not be available until the server is running.
+
+### 6. Run the application
 
 ```bash
 python -m streamlit run app.py
