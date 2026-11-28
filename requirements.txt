@@ -12,3 +12,22 @@ flask
 sentence-transformers>=6.0.0
 dspy==3.3.1
 einops
+
+# Additional caches
+.cache/
+.streamlit/cache/
+.ruff_cache/
+.mypy_cache/
+.tox/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Logs and runtime files
+logs/
+*.pid
+
+# Raw and processed local datasets
+data/raw/

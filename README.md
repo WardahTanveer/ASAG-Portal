@@ -3,9 +3,9 @@
 
 ASAG Portal is a web-based learning and assessment platform developed as part of a B.Tech minor project. It integrates an **Automatic Short Answer Grading (ASAG)** system with a course management and assessment environment.
 
-The application provides separate interfaces for teachers and students, supporting course management, assessment creation, timed submissions, AI-assisted grading, teacher reviews, and student performance tracking.
+The application provides separate interfaces for teachers and students, supporting course management, assessment creation, timed submissions, AI-assisted grading, teacher reviews and student performance tracking.
 
-The grading component is based on the research paper *Beyond Scores* (Fateen et al., IEEE Access, 2024), with an emphasis on generating explanatory feedback alongside numerical scores.
+The grading component builds upon *Beyond Scores: A Modular RAG-Based System for Automatic Short Answer Scoring with Feedback* (Fateen et al., IEEE Access, 2024), with an emphasis on generating explanatory feedback alongside numerical scores.
 
 ---
 
@@ -13,23 +13,24 @@ The grading component is based on the research paper *Beyond Scores* (Fateen et 
 
 ### Student Portal
 
-- **Dashboard:** Overview of enrolled courses, completed assessments, average score, and recent activity.
-- **Courses:** Browse enrolled courses, view course details, and access learning materials.
-- **Assessments:** View published assessments, check availability, and manage attempts.
-- **Timed Assessments:** Attempt assessments with a countdown timer, answer persistence during an active session, and automatic submission when time expires.
-- **Results:** View assessment scores, grading labels, and question-wise feedback.
+- **Dashboard:** Overview of enrolled courses, completed assessments, average score and recent activity.
+- **Courses:** Browse enrolled courses, view course details and access learning materials.
+- **Assessments:** View published assessments, check availability and manage attempts.
+- **Timed Assessments:** Attempt assessments with a countdown timer, answer persistence during an active session and automatic submission when time expires.
+- **Results:** View assessment scores, grading labels and question-wise feedback.
 - **My Performance:** Track assessment history, average and best scores, and performance trends.
 
 ### Teacher Portal
 
-- **Dashboard:** Overview of courses, assessments, submissions, and class performance.
-- **Course Management:** Create, edit, and archive courses.
+- **Dashboard:** Overview of courses, assessments, submissions and class performance.
+- **Course Management:** Create, edit and archive courses.
 - **Student Enrollment:** Enroll students and manage their enrollment status.
 - **Course Materials:** Add and manage learning resources.
-- **Assessment Management:** Create assessments, configure schedules and attempt limits, add questions, and publish assessments.
+- **Assessment Management:** Create assessments, configure schedules and attempt limits, add questions and publish assessments.
 - **Question Bank:** Browse and contribute questions and reference answers to a shared question repository.
 - **Submissions:** View student attempts and AI grading results.
-- **Teacher Reviews:** Override AI-generated scores, provide revised feedback, and retain review history.
+- **Teacher Reviews:** Override AI-generated scores, provide revised feedback and retain review history.
+- **AI Grading:** Trigger or retry grading for submitted assessments.
 
 ### Authentication and Data Management
 
@@ -37,7 +38,8 @@ The grading component is based on the research paper *Beyond Scores* (Fateen et 
 - Password hashing using bcrypt.
 - Role-based access to application features.
 - PostgreSQL database for persistent application data.
-- Database-backed course, assessment, submission, and grading records.
+- Database-backed course, assessment, submission and grading records.
+- Separate storage of AI-generated grading results and teacher reviews.
 
 ---
 
@@ -46,14 +48,41 @@ The grading component is based on the research paper *Beyond Scores* (Fateen et 
 | Component | Technology |
 |---|---|
 | Frontend / UI | Streamlit |
-| Backend | Python |
+| Backend | Python, Flask |
 | Database | PostgreSQL |
 | Database connectivity | psycopg2 |
 | Authentication | bcrypt |
 | Data processing | Pandas |
-| Grading pipeline | LLM-based RAG and retrieval |
-| Language model | Qwen 2.5 7B Instruct (research configuration) |
-| Retriever | Jina |
+| LLM orchestration | DSPy |
+| Language model | Qwen 2.5 7B Instruct |
+| LLM runtime | Ollama |
+| Retriever | Jina-ColBERT v2 |
+| Embedding framework | Sentence Transformers |
+| Deep learning framework | PyTorch |
+
+---
+
+## Grading Architecture
+
+The grading module follows a Retrieval-Augmented Generation (RAG) approach.
+
+1. **Retrieval:** The student's answer is encoded using Jina-ColBERT v2, and semantically similar previously graded student responses are retrieved from the selected retrieval index.
+2. **Context construction:** The retrieved examples, including their grading labels, numerical scores and feedback, are provided as contextual references.
+3. **LLM-based grading:** Qwen 2.5 7B Instruct evaluates the student's response against the question and reference answer, using the retrieved examples as additional context.
+4. **Structured output:** The model generates a categorical grading label, a normalized numerical score and explanatory feedback.
+5. **Database integration:** The grading results are stored in PostgreSQL and made available through the teacher and student portals.
+6. **Teacher review:** Teachers can revise AI-generated scores and feedback while preserving the original grading results and review history.
+
+### Selected Grading Configuration
+
+- **Retriever:** Jina-ColBERT v2
+- **Retrieval strategy:** Student-answer-based retrieval
+- **Number of retrieved examples:** Top-5
+- **Language model:** Qwen 2.5 7B Instruct
+- **LLM runtime:** Ollama
+- **Output:** Grading label, normalized numerical score and explanatory feedback
+
+The system aims to provide output-level explainability through natural-language feedback. AI-generated results are intended to support, rather than replace, teacher evaluation.
 
 ---
 
@@ -65,17 +94,17 @@ The project uses two datasets for retrieval-based automatic short-answer grading
 
 - **Source:** [Modular RAG-Based ASAS-F Repository](https://github.com/mennafateen/modular-asas-f-rag)
 - The processed SAF training data was obtained from the repository's `data` directory.
-- The dataset is used to construct the default retrieval index.
+- The dataset is used to construct a retrieval index.
 
 ### 2. EngSAF Dataset
 
 - **Source:** [EngSAF Repository](https://github.com/dishankaggarwal/EngSAF)
-- **Access method:** The dataset was obtained by submitting the [Dataset Access Request Form](https://forms.gle/).
-- Access is subject to the dataset's terms of use. Redistribution is prohibited.
+- The dataset was obtained directly from its authors.
+- Access is subject to the dataset's terms of use. Redistribution is prohibited without appropriate permission.
 
 ### Dataset Preparation
 
-To regenerate the retrieval embeddings, place the processed training CSV files in the following directory structure:
+To regenerate the retrieval embeddings, obtain the datasets independently and place the processed training CSV files in the following directory structure:
 
 ```text
 ASAG-Portal/
@@ -97,9 +126,9 @@ Both CSV files must contain the following columns:
 | `question` | Assessment question |
 | `student` | Student answer |
 | `reference` | Reference answer |
-| `label` | Human-assigned grading label |
-| `score` | Human-assigned numerical score |
-| `feedback` | Human-provided feedback |
+| `label` | Grading label |
+| `score` | Numerical grading score |
+| `feedback` | Grading feedback |
 
 Run the indexer from the project root:
 
@@ -116,13 +145,15 @@ This generates:
 
 **Dataset restrictions:** Users must obtain access to EngSAF independently and comply with its terms of use. Do not redistribute the dataset or derived artifacts containing its original textual examples without appropriate permission.
 
+---
+
 ## Installation and Setup
 
 ### 1. Clone the repository
 
 ```bash
-git clone <repository-url>
-cd <repository-directory>
+git clone https://github.com/WardahTanveer/ASAG-Portal.git
+cd ASAG-Portal
 ```
 
 ### 2. Create a virtual environment
@@ -131,11 +162,19 @@ Python 3.11 is recommended.
 
 ```bash
 python -m venv .venv
+```
 
-# Windows
-.venv\Scripts\activate
+Activate the environment:
 
-# Linux / macOS
+**Windows (PowerShell):**
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+**Linux / macOS:**
+
+```bash
 source .venv/bin/activate
 ```
 
@@ -164,21 +203,19 @@ username = "postgres"
 password = "YOUR_POSTGRES_PASSWORD"
 ```
 
-Apply the project's database schema and seed data to initialize the application.
+Apply the project's database schema and initialization scripts from the `database/` directory.
 
-**Important:** Do not commit `secrets.toml` or other files containing database credentials.
+**Important:** Do not commit `secrets.toml` or any other files containing database credentials.
 
-### 5. AI Grading Setup
+### 5. Configure AI Grading
 
-The AI grading module uses [Ollama](https://ollama.com/) to run the Qwen 2.5 7B Instruct model locally.
+The AI grading module uses [Ollama](https://ollama.com/) to run Qwen 2.5 7B Instruct locally.
 
 **i. Install Ollama**
 
 Download and install Ollama from [ollama.com](https://ollama.com/).
 
 **ii. Download the model**
-
-Open a terminal and run:
 
 ```bash
 ollama pull qwen2.5:7b-instruct
@@ -192,29 +229,53 @@ Ollama normally runs automatically after installation. If it is not already runn
 ollama serve
 ```
 
-**iv. Start the grading server**
+**iv. Prepare retrieval embeddings**
 
-From the project root, activate the Python virtual environment and run:
+Ensure that the required embedding files are available in the `embeddings/` directory:
+
+- `jina_saf_embeddings.pt`
+- `jina_engsaf_embeddings.pt`
+
+These files can be generated using the preprocessing instructions above, provided the corresponding datasets have been obtained.
+
+### 6. Run the Grading Server
+
+Open a terminal in the project root, activate the virtual environment and run:
 
 ```bash
 python grader_server.py
 ```
 
-The grading API runs locally at `http://127.0.0.1:8000`.
+The Flask grading API runs locally at:
 
-**Note:** The AI grading functionality requires Ollama and the downloaded model to be available locally. The Streamlit portal and database can be run independently of the grading server, but AI-based grading will not be available until the server is running.
+```text
+http://127.0.0.1:8000
+```
 
-### 6. Run the application
+The API exposes the following endpoints:
+
+- `GET /health` – Check the grading server status.
+- `POST /grade` – Submit a student answer for AI grading.
+
+Keep this terminal running while using AI grading functionality.
+
+### 7. Run the Streamlit Application
+
+Open a **second terminal** in the project root, activate the virtual environment and run:
 
 ```bash
-python -m streamlit run app.py
+streamlit run app.py
 ```
 
 The application will be available at:
 
-`http://localhost:8501`
+```text
+http://localhost:8501
+```
 
 Register as either a student or a teacher to access the corresponding portal.
+
+**Note:** Both the Streamlit application and Flask grading server must be running for the integrated AI grading workflow to operate. PostgreSQL and Ollama must also be available.
 
 ---
 
@@ -222,7 +283,7 @@ Register as either a student or a teacher to access the corresponding portal.
 
 The application uses PostgreSQL for persistent storage.
 
-The database includes the following primary tables:
+The primary database tables include:
 
 1. `teachers`
 2. `students`
@@ -237,32 +298,9 @@ The database includes the following primary tables:
 11. `grading_results`
 12. `teacher_reviews`
 
-The schema maintains relationships between courses, assessments, questions, student submissions, grading outputs, and teacher reviews.
+The database maintains relationships between courses, assessments, questions, student submissions, grading outputs and teacher reviews.
 
----
-
-## Grading System
-
-The ASAG component uses a retrieval-augmented grading approach.
-
-The research pipeline retrieves relevant graded examples and uses them as contextual references for an LLM to evaluate student answers.
-
-The intended grading configuration is:
-
-- **Retriever:** Jina
-- **Retrieval strategy:** Student-answer-based retrieval
-- **Top-k:** 5
-- **Language model:** Qwen 2.5 7B Instruct
-
-The grading system is designed to produce:
-
-- A normalized numerical score.
-- A predicted grading label.
-- Explanatory feedback for the student's answer.
-
-AI-generated grading results are stored separately from teacher reviews, allowing teachers to revise scores and feedback while preserving the original AI output and review history.
-
-**Integration status:** The application-side AI grading integration and end-to-end validation are pending.
+Additional tables support retrieval-index configuration and assessment-specific index selection.
 
 ---
 
@@ -272,15 +310,23 @@ AI-generated grading results are stored separately from teacher reviews, allowin
 ASAG-Portal/
 │
 ├── app.py
+├── grader_server.py
 │
 ├── backend/
 │   ├── database.py
 │   ├── auth_service.py
 │   ├── student_service.py
-│   └── teacher_service.py
+│   ├── teacher_service.py
+│   └── grader_service.py
+│
+├── database/
+│   └── SQL schema and initialization scripts
+│
+├── embeddings/
+│   └── indexer.py
 │
 ├── frontend/
-|   ├── auth/
+│   ├── auth/
 │   ├── components/
 │   ├── student/
 │   └── teacher/
@@ -293,27 +339,26 @@ ASAG-Portal/
 └── README.md
 ```
 
-Additional research and grading pipeline files may be maintained separately from the application.
+Generated embedding files, local credentials, processed datasets and other environment-specific artifacts are not included in the public repository.
 
 ---
 
 ## Project Status
 
-The application currently includes:
+The project includes:
 
 - Student and teacher authentication.
 - Course and enrollment management.
 - Learning material management.
-- Assessment creation, scheduling, and publishing.
+- Assessment creation, scheduling and publishing.
 - Timed student assessments and automatic submission.
-- Submission management and teacher review workflows.
+- Submission management and AI-assisted grading.
+- Retrieval-based grading using Jina-ColBERT v2 and Qwen 2.5 7B Instruct.
+- Persistent storage of grading results.
+- Teacher review and score revision workflows.
 - Student results and performance tracking.
 
-Remaining development work includes:
-
-- Integration of the research grading pipeline with the application.
-- End-to-end validation of grading, submissions, and performance calculations.
-- Preparation of representative question banks, reference answers, and assessment data for demonstration.
+The application and grading server have been implemented and tested locally. Running the complete system requires the appropriate database configuration, locally available LLM and retrieval resources, and the required datasets or pre-generated embeddings.
 
 ---
 
