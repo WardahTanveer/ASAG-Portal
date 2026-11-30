@@ -9,6 +9,14 @@ The grading component builds upon *Beyond Scores: A Modular RAG-Based System for
 
 ---
 
+## Project Presentation
+
+View the project presentation on Canva:
+
+[**ASAG Portal – Project Presentation**](https://www.canva.com/design/DAHSc0GeH2Q/yYe3Lt8uRUAM51c6JXf72A/edit)
+
+---
+
 ## Features
 
 ### Student Portal
